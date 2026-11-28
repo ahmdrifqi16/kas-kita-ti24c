@@ -79,7 +79,7 @@ kas-kita-ti24c/
 ├── README.md                           # Dokumentasi utama proyek
 ├── STRUCTURE.md                        # Peta detail struktur folder
 ├── public/
-│   └── favicon.svg                     # Ikon perisai TI24C Champions
+│   └── favicon.svg                     # Ikon TI24C Champions
 ├── supabase/
 │   ├── migrations/
 │   │   ├── 001_schema.sql              # Skema tabel, relasi, trigger, view, & RPC transaksi
