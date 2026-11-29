@@ -3,7 +3,108 @@ import { getMenuByRole } from "../guards/auth.guard.js";
 import { escapeHTML, getRoleLabel } from "../utils/formatters.js";
 import { signOut } from "../services/auth.service.js";
 import { showToast } from "../components/ui-states.js";
+import { supabase } from "../config/supabase.js";
 import "../utils/currency-input.js";
+
+function getAnnouncementStorageKey(userId) {
+  return `kas_ti24c_seen_announcements_${userId}`;
+}
+
+export function getSeenAnnouncementIds(userId) {
+  if (!userId) return [];
+  try {
+    const raw = localStorage.getItem(getAnnouncementStorageKey(userId));
+    const parsed = JSON.parse(raw || "[]");
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function markAnnouncementsAsSeen(userId, announcementIds = []) {
+  if (!userId || !Array.isArray(announcementIds) || announcementIds.length === 0) return;
+  const existing = new Set(getSeenAnnouncementIds(userId));
+  let changed = false;
+  for (const id of announcementIds) {
+    if (id && !existing.has(id)) {
+      existing.add(id);
+      changed = true;
+    }
+  }
+  if (changed) {
+    try {
+      localStorage.setItem(getAnnouncementStorageKey(userId), JSON.stringify([...existing]));
+    } catch {
+      // Abaikan jika penyimpanan browser penuh
+    }
+  }
+}
+
+function updateNavBadgeDOM(menuId, count) {
+  const safeCount = Number(count || 0);
+  const displayText = safeCount > 99 ? "99+" : String(safeCount);
+
+  document.querySelectorAll(`[data-nav-badge="${menuId}"]`).forEach((badge) => {
+    if (safeCount > 0) {
+      badge.textContent = displayText;
+      badge.classList.remove("hidden");
+      badge.classList.add("inline-flex");
+    } else {
+      badge.textContent = "0";
+      badge.classList.add("hidden");
+      badge.classList.remove("inline-flex");
+    }
+  });
+}
+
+function updateMobileHeaderBadge(annCount, notifCount) {
+  const total = Number(annCount || 0) + Number(notifCount || 0);
+  const mobileBadge = document.getElementById("mobile-menu-badge");
+  if (!mobileBadge) return;
+
+  if (total > 0) {
+    mobileBadge.textContent = total > 99 ? "99+" : String(total);
+    mobileBadge.classList.remove("hidden");
+    mobileBadge.classList.add("inline-flex");
+  } else {
+    mobileBadge.classList.add("hidden");
+    mobileBadge.classList.remove("inline-flex");
+  }
+}
+
+export async function refreshSidebarBadges(profile, activeMenuId = "") {
+  if (!profile?.id) return;
+
+  try {
+    const [annRes, notifRes] = await Promise.all([
+      supabase.from("announcements").select("id, created_by"),
+      supabase.from("notifications").select("id", { count: "exact", head: true }).eq("user_id", profile.id).eq("is_read", false),
+    ]);
+
+    let unseenAnnouncements = 0;
+    if (!annRes.error && Array.isArray(annRes.data)) {
+      const allIds = annRes.data.map((a) => a.id);
+      const isOnAnnouncementPage = activeMenuId === "announcements" || window.location.pathname.endsWith("announcements.html");
+
+      if (isOnAnnouncementPage) {
+        markAnnouncementsAsSeen(profile.id, allIds);
+        unseenAnnouncements = 0;
+      } else {
+        const seenSet = new Set(getSeenAnnouncementIds(profile.id));
+        unseenAnnouncements = annRes.data.filter((a) => a.created_by !== profile.id && !seenSet.has(a.id)).length;
+      }
+    }
+
+    // Notifikasi hanya berkurang setelah is_read = true lewat tombol "Tandai Baca"
+    const unreadNotifications = notifRes.error ? 0 : Number(notifRes.count || 0);
+
+    updateNavBadgeDOM("announcements", unseenAnnouncements);
+    updateNavBadgeDOM("notifications", unreadNotifications);
+    updateMobileHeaderBadge(unseenAnnouncements, unreadNotifications);
+  } catch {
+    // Jangan ganggu tampilan utama jika pengecekan badge gagal sementara
+  }
+}
 
 /**
  * Merender kerangka utama aplikasi (Sidebar Olive + Topbar + Konten Utama)
@@ -28,9 +129,16 @@ export function mountAppShell({
         ? "bg-gold text-ink border-2 border-ink shadow-varsity-sm font-bold"
         : "text-cream/90 hover:bg-ink/40 border-2 border-transparent";
 
-      const stageBadge = !item.ready
+      const isBadgeMenu = item.id === "announcements" || item.id === "notifications";
+
+      const rightBadge = !item.ready
         ? `<span class="ml-auto text-[10px] px-1.5 py-0.5 rounded bg-ink/50 text-parchment font-sans">Tahap 3/4</span>`
-        : "";
+        : isBadgeMenu
+          ? `<span
+              data-nav-badge="${item.id}"
+              class="ml-auto hidden items-center justify-center min-w-[22px] h-[22px] px-1.5 rounded-full bg-[#25D366] text-[#111B21] font-sans text-[11px] font-extrabold leading-none border border-ink shadow-[1px_1px_0px_#24231F]"
+            >0</span>`
+          : "";
 
       return `
         <a
@@ -39,9 +147,9 @@ export function mountAppShell({
           data-ready="${item.ready}"
           class="flex items-center gap-2.5 px-3 py-2.5 rounded-md font-display uppercase tracking-wider text-sm transition-colors ${activeClasses}"
         >
-          <span class="w-2 h-2 rounded-xs ${isActive ? "bg-champion-red" : "bg-gold/70"}"></span>
-          <span>${escapeHTML(item.label)}</span>
-          ${stageBadge}
+          <span class="w-2 h-2 rounded-xs shrink-0 ${isActive ? "bg-champion-red" : "bg-gold/70"}"></span>
+          <span class="truncate">${escapeHTML(item.label)}</span>
+          ${rightBadge}
         </a>
       `;
     })
@@ -107,9 +215,13 @@ export function mountAppShell({
               id="open-sidebar-btn"
               type="button"
               aria-label="Buka menu"
-              class="lg:hidden varsity-btn-neutral px-3 py-2 text-xs"
+              class="lg:hidden varsity-btn-neutral px-3 py-2 text-xs inline-flex items-center gap-1.5"
             >
-              ☰ MENU
+              <span>☰ MENU</span>
+              <span
+                id="mobile-menu-badge"
+                class="hidden items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-[#25D366] text-[#111B21] font-sans text-[10px] font-extrabold border border-ink"
+              >0</span>
             </button>
             <div>
               <h1 class="text-2xl sm:text-3xl font-bold uppercase text-ink leading-tight">
@@ -192,6 +304,32 @@ export function mountAppShell({
       showToast(err.message || "Gagal keluar dari sesi.", "error");
     }
   });
+
+  // Muat & sinkronkan badge angka Pengumuman dan Notifikasi
+  refreshSidebarBadges(profile, activeMenuId);
+
+  window.addEventListener("kas:badges-updated", () => {
+    refreshSidebarBadges(profile, activeMenuId);
+  });
+
+  // Realtime listener saat ada pengumuman atau notifikasi baru masuk
+  if (profile?.id && !window.__kasBadgeRealtimeBound) {
+    window.__kasBadgeRealtimeBound = true;
+    supabase
+      .channel(`sidebar-badges-${profile.id}`)
+      .on("postgres_changes", { event: "*", schema: "public", table: "announcements" }, () => refreshSidebarBadges(profile, activeMenuId))
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "notifications",
+          filter: `user_id=eq.${profile.id}`,
+        },
+        () => refreshSidebarBadges(profile, activeMenuId),
+      )
+      .subscribe();
+  }
 
   return document.getElementById("page-content");
 }

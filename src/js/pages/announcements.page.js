@@ -1,4 +1,4 @@
-import { mountAppShell } from "../layouts/app-shell.js";
+import { markAnnouncementsAsSeen, mountAppShell } from "../layouts/app-shell.js";
 import { requireAuth } from "../guards/auth.guard.js";
 import { createAnnouncement, deleteAnnouncement, fetchAnnouncements, toggleAnnouncementPin } from "../services/operations.service.js";
 import { escapeHTML, formatDateTimeID } from "../utils/formatters.js";
@@ -160,6 +160,14 @@ async function loadAnnouncementsData() {
   contentContainer.innerHTML = renderLoadingState("Memuat pengumuman kelas...");
   try {
     announcements = await fetchAnnouncements();
+
+    // Tandai semua pengumuman sudah dilihat begitu halaman dibuka & hilangkan badge di sidebar
+    markAnnouncementsAsSeen(
+      currentProfile.id,
+      announcements.map((a) => a.id),
+    );
+    window.dispatchEvent(new CustomEvent("kas:badges-updated"));
+
     renderPage();
   } catch (err) {
     contentContainer.innerHTML = renderErrorState({ title: "Gagal Memuat Pengumuman", message: err.message });

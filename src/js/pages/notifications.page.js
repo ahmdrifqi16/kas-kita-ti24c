@@ -59,6 +59,7 @@ function renderPage() {
   document.getElementById("read-all-notif-btn")?.addEventListener("click", async () => {
     try {
       await markAllNotificationsAsRead(currentProfile.id);
+      window.dispatchEvent(new CustomEvent("kas:badges-updated"));
       showToast("Semua notifikasi ditandai sudah dibaca.", "success");
       await loadNotifications();
     } catch (err) {
@@ -70,6 +71,8 @@ function renderPage() {
     btn.addEventListener("click", async () => {
       try {
         await markNotificationAsRead(btn.dataset.readNotif);
+        window.dispatchEvent(new CustomEvent("kas:badges-updated"));
+        showToast("Notifikasi ditandai sudah dibaca.", "success");
         await loadNotifications();
       } catch (err) {
         showToast(err.message, "error");
