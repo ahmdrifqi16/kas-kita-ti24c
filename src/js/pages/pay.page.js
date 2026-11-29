@@ -2,9 +2,11 @@ import { mountAppShell } from "../layouts/app-shell.js";
 import { requireAuth } from "../guards/auth.guard.js";
 import { fetchCashBills } from "../services/bills.service.js";
 import { fetchPayments } from "../services/receipts.service.js";
-import { cancelPendingPayment, fetchActiveDestinations, getPaymentProofSignedUrl, submitTransferPayment } from "../services/payments.service.js";
+import { cancelPendingPayment, getPaymentProofSignedUrl, submitTransferPayment } from "../services/payments.service.js";
+import { fetchActiveDestinations } from "../services/members.service.js";
 import { escapeHTML, formatDateID, formatDateTimeID, formatRupiah, getPaymentStatusMeta } from "../utils/formatters.js";
 import { validateNominalRupiah, validateProofFile } from "../utils/validators.js";
+import { formatThousandDots, parseThousandDots } from "../utils/currency-input.js";
 import { setButtonLoading } from "../utils/dom.js";
 import { renderEmptyState, renderErrorState, renderLoadingState, showToast } from "../components/ui-states.js";
 import { openConfirmModal, openModal } from "../components/modal.js";
@@ -23,6 +25,53 @@ function getRemainingForBill(bill) {
 
 function getPendingTotalForBill(billId) {
   return memberPayments.filter((p) => p.bill_id === billId && p.status === "pending").reduce((sum, p) => sum + Number(p.amount || 0), 0);
+}
+
+function openLargeQrisModal(dest) {
+  if (!dest?.qris_image_url) return;
+  openModal({
+    title: `Scan QRIS — ${dest.provider_name}`,
+    badge: dest.account_holder,
+    maxWidthClass: "max-w-sm",
+    bodyHtml: `
+      <div class="text-center space-y-3">
+        <div class="bg-white border-2 border-ink rounded-lg p-4 inline-block mx-auto">
+          <img
+            src="${escapeHTML(dest.qris_image_url)}"
+            alt="QRIS ${escapeHTML(dest.provider_name)}"
+            class="w-72 h-72 object-contain mx-auto"
+          />
+        </div>
+        <p class="text-xs text-brown">
+          Arahkan kamera e-wallet / mobile banking ke kode QR di atas atas nama
+          <strong class="text-ink">${escapeHTML(dest.account_holder)}</strong>.
+        </p>
+      </div>
+    `,
+    footerHtml: `
+      <button type="button" data-close-modal class="varsity-btn-neutral">Tutup</button>
+    `,
+  });
+}
+
+async function downloadQrisFile(dest) {
+  if (!dest?.qris_image_url) return;
+  try {
+    const response = await fetch(dest.qris_image_url);
+    const blob = await response.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const safeName = (dest.provider_name || "QRIS_TI24C").replace(/[^a-zA-Z0-9_-]/g, "_");
+    link.href = blobUrl;
+    link.download = `${safeName}.png`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(blobUrl);
+    showToast("Gambar QRIS berhasil diunduh ke perangkat Anda.", "success");
+  } catch {
+    window.open(dest.qris_image_url, "_blank", "noopener");
+  }
 }
 
 function openProofPreviewModal(proofPath, title = "Bukti Transfer Saya") {
@@ -71,43 +120,93 @@ function renderDestinationsCard() {
       <div class="varsity-card-light p-5">
         ${renderEmptyState({
           title: "Tujuan Transfer Belum Tersedia",
-          description: "Bendahara belum mengaktifkan rekening bank atau e-wallet tujuan transfer.",
+          description: "Bendahara belum mengaktifkan rekening bank, e-wallet, atau QRIS tujuan.",
         })}
       </div>
     `;
   }
 
   const itemsHtml = destinations
-    .map(
-      (dest) => `
-      <div class="p-3.5 bg-cream border-2 border-ink rounded-md space-y-1.5">
-        <div class="flex items-center justify-between gap-2">
-          <span class="varsity-badge bg-gold text-ink">${escapeHTML(dest.provider_name)}</span>
-          <button
-            type="button"
-            data-copy-account="${escapeHTML(dest.account_number)}"
-            class="varsity-btn-neutral py-1 px-2.5 text-[11px]"
-          >
-            Salin No. Rek
-          </button>
+    .map((dest) => {
+      const hasAccountNumber = dest.account_number && dest.account_number !== "-";
+      const hasQris = Boolean(dest.qris_image_url);
+
+      return `
+        <div class="p-3.5 bg-cream border-2 border-ink rounded-md space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="varsity-badge bg-gold text-ink">${escapeHTML(dest.provider_name)}</span>
+              ${hasQris ? `<span class="varsity-badge bg-olive text-cream">QRIS</span>` : ""}
+            </div>
+            ${
+              hasAccountNumber
+                ? `<button
+                    type="button"
+                    data-copy-account="${escapeHTML(dest.account_number)}"
+                    class="varsity-btn-neutral py-1 px-2.5 text-[11px]"
+                  >
+                    Salin No. Rek
+                  </button>`
+                : ""
+            }
+          </div>
+
+          ${
+            hasAccountNumber
+              ? `<p class="font-mono text-lg font-bold tracking-wide text-ink select-all">
+                  ${escapeHTML(dest.account_number)}
+                </p>`
+              : ""
+          }
+
+          <p class="text-xs font-semibold text-olive">
+            a.n. ${escapeHTML(dest.account_holder)}
+          </p>
+
+          ${
+            hasQris
+              ? `
+              <div class="p-3 bg-white border-2 border-ink rounded-lg text-center space-y-2">
+                <span class="block text-[10px] font-display uppercase font-bold text-ink">
+                  Scan Kode QRIS
+                </span>
+                <img
+                  src="${escapeHTML(dest.qris_image_url)}"
+                  alt="QRIS ${escapeHTML(dest.provider_name)}"
+                  class="w-44 h-44 object-contain mx-auto"
+                />
+                <div class="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    data-zoom-qris="${dest.id}"
+                    class="varsity-btn-neutral py-1 px-2.5 text-[11px]"
+                  >
+                    Perbesar QR
+                  </button>
+                  <button
+                    type="button"
+                    data-download-qris="${dest.id}"
+                    class="varsity-btn-secondary py-1 px-2.5 text-[11px]"
+                  >
+                    Unduh QRIS
+                  </button>
+                </div>
+              </div>
+              `
+              : ""
+          }
+
+          ${dest.instructions ? `<p class="text-xs text-brown pt-1.5 border-t border-ink/15">${escapeHTML(dest.instructions)}</p>` : ""}
         </div>
-        <p class="font-mono text-lg font-bold tracking-wide text-ink select-all">
-          ${escapeHTML(dest.account_number)}
-        </p>
-        <p class="text-xs font-semibold text-olive">
-          a.n. ${escapeHTML(dest.account_holder)}
-        </p>
-        ${dest.instructions ? `<p class="text-xs text-brown pt-1 border-t border-ink/15">${escapeHTML(dest.instructions)}</p>` : ""}
-      </div>
-    `,
-    )
+      `;
+    })
     .join("");
 
   return `
     <section class="varsity-card-light p-5 space-y-3">
       <div class="border-b-2 border-ink pb-2.5">
-        <h2 class="text-lg font-bold uppercase text-ink">Tujuan Transfer Resmi Kelas</h2>
-        <p class="text-xs text-brown">Lakukan transfer ke salah satu rekening/e-wallet resmi di bawah ini</p>
+        <h2 class="text-lg font-bold uppercase text-ink">Tujuan Transfer & QRIS Resmi</h2>
+        <p class="text-xs text-brown">Salin nomor rekening atau pindai QRIS resmi kelas di bawah ini</p>
       </div>
       <div class="space-y-3">
         ${itemsHtml}
@@ -140,12 +239,17 @@ function renderSubmissionFormSection() {
     `;
   }
 
+  const params = new URLSearchParams(window.location.search);
+  const preselectedBillId = params.get("bill_id");
+  const firstBill = payableBills.find((b) => b.id === preselectedBillId) || payableBills[0];
+  const initialRemaining = getRemainingForBill(firstBill);
+
   const billOptionsHtml = payableBills
     .map((bill) => {
       const remaining = getRemainingForBill(bill);
       const periodName = bill.cash_periods?.name || "Periode Kas";
       return `
-        <option value="${bill.id}">
+        <option value="${bill.id}" ${bill.id === firstBill.id ? "selected" : ""}>
           ${escapeHTML(periodName)} — Sisa ${formatRupiah(remaining)} (Jatuh Tempo: ${formatDateID(bill.due_date)})
         </option>
       `;
@@ -155,18 +259,17 @@ function renderSubmissionFormSection() {
   const destOptionsHtml = destinations
     .map(
       (d) =>
-        `<option value="${d.id}">${escapeHTML(d.provider_name)} — ${escapeHTML(d.account_number)} (a.n. ${escapeHTML(d.account_holder)})</option>`,
+        `<option value="${d.id}">${escapeHTML(d.provider_name)}${
+          d.qris_image_url ? " (QRIS)" : ""
+        } — ${escapeHTML(d.account_number)} (a.n. ${escapeHTML(d.account_holder)})</option>`,
     )
     .join("");
-
-  const firstBill = payableBills[0];
-  const initialRemaining = getRemainingForBill(firstBill);
 
   return `
     <section class="varsity-card-light p-5 sm:p-6 space-y-5">
       <div class="border-b-2 border-ink pb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 class="text-xl font-bold uppercase text-ink">Form Pengajuan Pembayaran Transfer</h2>
+          <h2 class="text-xl font-bold uppercase text-ink">Form Pengajuan Pembayaran</h2>
           <p class="text-xs text-brown">Mendukung pembayaran penuh maupun cicilan bertahap</p>
         </div>
         <span class="varsity-badge bg-orange text-ink">VERIFIKASI BENDAHARA</span>
@@ -204,7 +307,7 @@ function renderSubmissionFormSection() {
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label for="pay-destination-select" class="block font-display uppercase text-xs font-bold tracking-wider text-ink mb-1">
-              Tujuan Transfer *
+              Tujuan Transfer / QRIS *
             </label>
             <select id="pay-destination-select" class="varsity-input" required>
               ${destOptionsHtml || '<option value="">Belum ada tujuan aktif</option>'}
@@ -216,24 +319,29 @@ function renderSubmissionFormSection() {
             <label for="pay-amount-input" class="block font-display uppercase text-xs font-bold tracking-wider text-ink mb-1">
               Nominal Transfer / Cicilan (Rp) *
             </label>
-            <input
-              id="pay-amount-input"
-              type="number"
-              min="1000"
-              max="${initialRemaining}"
-              step="500"
-              value="${initialRemaining}"
-              class="varsity-input tabular-money font-bold text-base"
-              required
-            />
-            <p class="text-[11px] text-brown mt-1">Ubah nominal jika ingin membayar cicilan sebagian.</p>
+            <div class="relative">
+              <span class="absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm font-bold text-brown pointer-events-none">
+                Rp
+              </span>
+              <input
+                id="pay-amount-input"
+                type="text"
+                inputmode="numeric"
+                data-currency-input
+                value="${formatThousandDots(initialRemaining)}"
+                placeholder="Contoh: 20.000"
+                class="varsity-input pl-10 tabular-money font-bold text-base"
+                required
+              />
+            </div>
+            <p class="text-[11px] text-brown mt-1">Titik ribuan otomatis ditambahkan (misal: 20.000).</p>
             <p id="err-pay-amount" class="hidden text-xs font-semibold text-champion-red mt-1"></p>
           </div>
         </div>
 
         <div>
           <label for="pay-proof-file" class="block font-display uppercase text-xs font-bold tracking-wider text-ink mb-1">
-            Unggah Bukti Transfer (JPG, PNG, WEBP, PDF • Maks 5 MB) *
+            Unggah Bukti Transfer / Screenshot QRIS (JPG, PNG, WEBP, PDF • Maks 5 MB) *
           </label>
           <input
             id="pay-proof-file"
@@ -253,7 +361,7 @@ function renderSubmissionFormSection() {
           <input
             id="pay-notes-input"
             type="text"
-            placeholder="Contoh: Transfer dari rekening a.n. Alya P. jam 14:20"
+            placeholder="Contoh: Transfer via QRIS DANA a.n. Bima Wahyu"
             class="varsity-input"
           />
         </div>
@@ -357,6 +465,22 @@ function bindPageEvents() {
     });
   });
 
+  // Perbesar QRIS
+  contentContainer.querySelectorAll("[data-zoom-qris]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const dest = destinations.find((d) => d.id === btn.dataset.zoomQris);
+      if (dest) openLargeQrisModal(dest);
+    });
+  });
+
+  // Unduh QRIS
+  contentContainer.querySelectorAll("[data-download-qris]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const dest = destinations.find((d) => d.id === btn.dataset.downloadQris);
+      if (dest) downloadQrisFile(dest);
+    });
+  });
+
   // Lihat bukti transfer milik sendiri
   contentContainer.querySelectorAll("[data-view-proof]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -410,8 +534,8 @@ function bindPageEvents() {
     document.getElementById("sum-paid").textContent = formatRupiah(selectedBill.amount_paid);
     document.getElementById("sum-remaining").textContent = formatRupiah(remaining);
 
-    amountInput.max = String(remaining);
-    amountInput.value = String(Math.max(1000, remaining - pendingSum));
+    const suggestedPay = Math.max(1000, remaining - pendingSum);
+    amountInput.value = formatThousandDots(suggestedPay);
 
     if (pendingSum > 0) {
       pendingWarningEl.textContent = `Perhatian: Anda sudah memiliki pengajuan pending sebesar ${formatRupiah(
@@ -476,7 +600,7 @@ function bindPageEvents() {
 
     const selectedBill = payableBills.find((b) => b.id === billSelect.value);
     const destinationId = destSelect.value;
-    const rawAmount = amountInput.value;
+    const numericAmount = parseThousandDots(amountInput.value);
     const proofFile = proofInput.files?.[0];
     const notes = notesInput.value.trim();
 
@@ -490,14 +614,14 @@ function bindPageEvents() {
     }
 
     if (!destinationId) {
-      setFieldError("err-pay-destination", "Pilih tujuan transfer resmi.");
+      setFieldError("err-pay-destination", "Pilih tujuan transfer / QRIS resmi.");
       hasError = true;
     } else {
       setFieldError("err-pay-destination", "");
     }
 
     const maxAllowed = selectedBill ? getRemainingForBill(selectedBill) : 0;
-    const amountCheck = validateNominalRupiah(rawAmount, { min: 1000, max: maxAllowed });
+    const amountCheck = validateNominalRupiah(numericAmount, { min: 1000, max: maxAllowed });
     if (!amountCheck.valid) {
       setFieldError("err-pay-amount", amountCheck.message);
       hasError = true;
@@ -563,9 +687,9 @@ async function loadPayPageData() {
     contentContainer.innerHTML = `
       <section class="varsity-panel-dark p-5 varsity-stitch-light">
         <span class="varsity-badge bg-gold text-ink">PEMBAYARAN ANGGOTA</span>
-        <h2 class="text-xl font-bold uppercase text-cream mt-2">Ajukan Pembayaran Kas via Transfer</h2>
+        <h2 class="text-xl font-bold uppercase text-cream mt-2">Ajukan Pembayaran Kas via Transfer / QRIS</h2>
         <p class="text-xs sm:text-sm text-parchment mt-1">
-          Transfer sesuai nominal kewajiban atau cicilan, lalu unggah bukti agar dapat diverifikasi oleh Bendahara kelas.
+          Transfer sesuai nominal kewajiban atau pindai QRIS tujuan, lalu unggah bukti agar dapat diverifikasi oleh Bendahara kelas.
         </p>
       </section>
 
@@ -603,7 +727,7 @@ async function initPayPage() {
     profile: currentProfile,
     activeMenuId: "pay",
     pageTitle: "Bayar Kas Kelas",
-    pageSubtitle: "Pengajuan pembayaran transfer & unggah bukti pembayaran",
+    pageSubtitle: "Pengajuan pembayaran transfer / QRIS & unggah bukti pembayaran",
   });
 
   await loadPayPageData();

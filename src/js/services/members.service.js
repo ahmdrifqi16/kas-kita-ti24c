@@ -1,6 +1,10 @@
 import { supabase } from "../config/supabase.js";
 import { toSafeUserError } from "../utils/error-handler.js";
 
+const QRIS_BUCKET = "qris-codes";
+const ALLOWED_QRIS_TYPES = ["image/jpeg", "image/png", "image/webp"];
+const MAX_QRIS_BYTES = 5 * 1024 * 1024; // 5 MB
+
 /**
  * Mengambil seluruh daftar anggota kelas TI24C
  */
@@ -76,7 +80,6 @@ export async function deleteMember(memberId) {
     );
   }
 
-  // Lepaskan tautan profil akun terlebih dahulu jika ada
   await supabase.from("profiles").update({ member_id: null }).eq("member_id", memberId);
 
   const { error } = await supabase.from("members").delete().eq("id", memberId);
@@ -141,31 +144,117 @@ export async function deleteUserAccount(userId) {
 export async function fetchAllDestinations() {
   const { data, error } = await supabase.from("payment_destinations").select("*").order("created_at", { ascending: true });
 
-  if (error) throw toSafeUserError(error, "Gagal memuat rekening tujuan.");
+  if (error) throw toSafeUserError(error, "Gagal memuat rekening & QRIS tujuan.");
   return data || [];
 }
 
 /**
- * Bendahara menambah atau memperbarui rekening/e-wallet tujuan transfer
+ * Mengambil tujuan pembayaran yang aktif saja (untuk halaman Bayar Kas Anggota)
  */
-export async function savePaymentDestination({ id = null, providerName, accountNumber, accountHolder, instructions = "", isActive = true }) {
+export async function fetchActiveDestinations() {
+  const { data, error } = await supabase.from("payment_destinations").select("*").eq("is_active", true).order("created_at", { ascending: true });
+
+  if (error) throw toSafeUserError(error, "Gagal memuat tujuan transfer aktif.");
+  return data || [];
+}
+
+/**
+ * Mengunggah file gambar QRIS ke bucket qris-codes dan mengembalikan publicUrl
+ */
+export async function uploadQrisImage(file) {
+  if (!file) throw new Error("File gambar QRIS belum dipilih.");
+
+  if (!ALLOWED_QRIS_TYPES.includes(file.type)) {
+    throw new Error("Format gambar QRIS harus berupa JPG, PNG, atau WEBP.");
+  }
+
+  if (file.size > MAX_QRIS_BYTES) {
+    throw new Error("Ukuran file gambar QRIS maksimal 5 MB.");
+  }
+
+  const ext = (file.name.split(".").pop() || "png").toLowerCase();
+  const fileName = `qris_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+
+  const { error: uploadError } = await supabase.storage.from(QRIS_BUCKET).upload(fileName, file, {
+    cacheControl: "3600",
+    upsert: false,
+    contentType: file.type,
+  });
+
+  if (uploadError) {
+    throw toSafeUserError(uploadError, "Gagal mengunggah gambar QRIS.");
+  }
+
+  const { data } = supabase.storage.from(QRIS_BUCKET).getPublicUrl(fileName);
+  return data.publicUrl;
+}
+
+/**
+ * Menghapus file QRIS lama di storage saat diganti atau dihapus Bendahara
+ */
+export async function deleteQrisImageByUrl(publicUrl) {
+  if (!publicUrl) return;
+  const marker = `/object/public/${QRIS_BUCKET}/`;
+  const idx = publicUrl.indexOf(marker);
+  if (idx === -1) return;
+
+  const objectPath = decodeURIComponent(publicUrl.slice(idx + marker.length));
+  if (!objectPath) return;
+
+  try {
+    await supabase.storage.from(QRIS_BUCKET).remove([objectPath]);
+  } catch {
+    // Abaikan jika file lama sudah tidak ada di storage
+  }
+}
+
+/**
+ * Bendahara menambah atau memperbarui rekening/e-wallet/QRIS tujuan transfer
+ */
+export async function savePaymentDestination({
+  id = null,
+  providerName,
+  accountNumber,
+  accountHolder,
+  instructions = "",
+  isActive = true,
+  qrisImageUrl = null,
+}) {
   const record = {
     provider_name: providerName.trim(),
-    account_number: accountNumber.trim(),
+    account_number: (accountNumber || "-").trim() || "-",
     account_holder: accountHolder.trim(),
     instructions: instructions.trim() || null,
     is_active: Boolean(isActive),
+    qris_image_url: qrisImageUrl || null,
   };
 
   if (id) {
     const { data, error } = await supabase.from("payment_destinations").update(record).eq("id", id).select().single();
 
-    if (error) throw toSafeUserError(error, "Gagal memperbarui rekening tujuan.");
+    if (error) throw toSafeUserError(error, "Gagal memperbarui tujuan pembayaran.");
     return data;
   }
 
   const { data, error } = await supabase.from("payment_destinations").insert(record).select().single();
 
-  if (error) throw toSafeUserError(error, "Gagal menambahkan rekening tujuan.");
+  if (error) throw toSafeUserError(error, "Gagal menambahkan tujuan pembayaran.");
   return data;
+}
+
+/**
+ * Bendahara menghapus tujuan pembayaran yang belum dipakai riwayat transaksi
+ */
+export async function deletePaymentDestination(destination) {
+  const { error } = await supabase.from("payment_destinations").delete().eq("id", destination.id);
+
+  if (error) {
+    throw new Error(
+      'Tujuan pembayaran ini sudah tercatat pada riwayat pembayaran anggota sehingga tidak dapat dihapus. Gunakan tombol "Nonaktifkan" agar tidak tampil di form bayar.',
+    );
+  }
+
+  if (destination.qris_image_url) {
+    await deleteQrisImageByUrl(destination.qris_image_url);
+  }
 }

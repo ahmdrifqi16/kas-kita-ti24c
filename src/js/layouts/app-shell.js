@@ -3,6 +3,7 @@ import { getMenuByRole } from "../guards/auth.guard.js";
 import { escapeHTML, getRoleLabel } from "../utils/formatters.js";
 import { signOut } from "../services/auth.service.js";
 import { showToast } from "../components/ui-states.js";
+import "../utils/currency-input.js";
 
 /**
  * Merender kerangka utama aplikasi (Sidebar Olive + Topbar + Konten Utama)

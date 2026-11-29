@@ -21,24 +21,30 @@ export function validatePassword(password) {
   return { valid: true, value };
 }
 
-export function validateNominalRupiah(amount, { min = 1000, max = null } = {}) {
-  const num = Number(amount);
-  if (!Number.isInteger(num) || Number.isNaN(num)) {
-    return { valid: false, message: "Nominal harus berupa angka bulat tanpa desimal." };
+export function validateNominalRupiah(rawValue, { min = 1, max = Infinity } = {}) {
+  const numericValue = typeof rawValue === "number" ? Math.trunc(rawValue) : Number(String(rawValue || "").replace(/\D/g, ""));
+
+  if (!Number.isFinite(numericValue) || numericValue <= 0) {
+    return { valid: false, value: 0, message: "Nominal harus berupa angka lebih dari 0." };
   }
-  if (num < min) {
+
+  if (numericValue < min) {
     return {
       valid: false,
-      message: `Nominal minimal adalah Rp${min.toLocaleString("id-ID")}.`,
+      value: numericValue,
+      message: `Nominal minimal adalah Rp ${min.toLocaleString("id-ID")}.`,
     };
   }
-  if (max !== null && num > max) {
+
+  if (numericValue > max) {
     return {
       valid: false,
-      message: `Nominal tidak boleh melebihi Rp${max.toLocaleString("id-ID")}.`,
+      value: numericValue,
+      message: `Nominal maksimal adalah Rp ${max.toLocaleString("id-ID")}.`,
     };
   }
-  return { valid: true, value: num };
+
+  return { valid: true, value: numericValue, message: "" };
 }
 
 export function validateProofFile(file, maxSizeMB = 5) {
