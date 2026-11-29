@@ -57,8 +57,8 @@ function updateNavBadgeDOM(menuId, count) {
   });
 }
 
-function updateMobileHeaderBadge(annCount, notifCount) {
-  const total = Number(annCount || 0) + Number(notifCount || 0);
+function updateMobileHeaderBadge(annCount, notifCount, verifCount = 0) {
+  const total = Number(annCount || 0) + Number(notifCount || 0) + Number(verifCount || 0);
   const mobileBadge = document.getElementById("mobile-menu-badge");
   if (!mobileBadge) return;
 
@@ -75,10 +75,15 @@ function updateMobileHeaderBadge(annCount, notifCount) {
 export async function refreshSidebarBadges(profile, activeMenuId = "") {
   if (!profile?.id) return;
 
+  const isBendahara = profile?.role === "bendahara";
+
   try {
-    const [annRes, notifRes] = await Promise.all([
+    const [annRes, notifRes, verifRes] = await Promise.all([
       supabase.from("announcements").select("id, created_by"),
       supabase.from("notifications").select("id", { count: "exact", head: true }).eq("user_id", profile.id).eq("is_read", false),
+      isBendahara
+        ? supabase.from("payments").select("id", { count: "exact", head: true }).eq("status", "pending")
+        : Promise.resolve({ count: 0, error: null }),
     ]);
 
     let unseenAnnouncements = 0;
@@ -95,12 +100,16 @@ export async function refreshSidebarBadges(profile, activeMenuId = "") {
       }
     }
 
-    // Notifikasi hanya berkurang setelah is_read = true lewat tombol "Tandai Baca"
+    // Notifikasi hanya berkurang setelah is_read = true lewat tombol "Tandai Dibaca"
     const unreadNotifications = notifRes.error ? 0 : Number(notifRes.count || 0);
+
+    // Verifikasi Bayar menampilkan jumlah pengajuan transfer yang masih pending
+    const pendingVerifications = isBendahara && !verifRes.error ? Number(verifRes.count || 0) : 0;
 
     updateNavBadgeDOM("announcements", unseenAnnouncements);
     updateNavBadgeDOM("notifications", unreadNotifications);
-    updateMobileHeaderBadge(unseenAnnouncements, unreadNotifications);
+    updateNavBadgeDOM("verification", pendingVerifications);
+    updateMobileHeaderBadge(unseenAnnouncements, unreadNotifications, pendingVerifications);
   } catch {
     // Jangan ganggu tampilan utama jika pengecekan badge gagal sementara
   }
@@ -129,14 +138,14 @@ export function mountAppShell({
         ? "bg-gold text-ink border-2 border-ink shadow-varsity-sm font-bold"
         : "text-cream/90 hover:bg-ink/40 border-2 border-transparent";
 
-      const isBadgeMenu = item.id === "announcements" || item.id === "notifications";
+      const isBadgeMenu = item.id === "announcements" || item.id === "notifications" || (role === "bendahara" && item.id === "verification");
 
       const rightBadge = !item.ready
         ? `<span class="ml-auto text-[10px] px-1.5 py-0.5 rounded bg-ink/50 text-parchment font-sans">Tahap 3/4</span>`
         : isBadgeMenu
           ? `<span
               data-nav-badge="${item.id}"
-              class="ml-auto hidden items-center justify-center min-w-[22px] h-[22px] px-1.5 rounded-full bg-[#25D366] text-[#111B21] font-sans text-[11px] font-extrabold leading-none border border-ink shadow-[1px_1px_0px_#24231F]"
+              class="ml-auto hidden items-center justify-center min-w-[22px] h-[22px] px-1.5 rounded-full bg-champion-red text-cream font-display text-[11px] font-bold tracking-wider leading-none border border-ink shadow-[1px_1px_0px_#24231F]"
             >0</span>`
           : "";
 
@@ -220,7 +229,7 @@ export function mountAppShell({
               <span>☰ MENU</span>
               <span
                 id="mobile-menu-badge"
-                class="hidden items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-[#25D366] text-[#111B21] font-sans text-[10px] font-extrabold border border-ink"
+                class="hidden items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-champion-red text-cream font-display text-[10px] font-bold border border-ink"
               >0</span>
             </button>
             <div>
@@ -305,17 +314,27 @@ export function mountAppShell({
     }
   });
 
-  // Muat & sinkronkan badge angka Pengumuman dan Notifikasi
+  // Muat & sinkronkan badge angka Pengumuman, Notifikasi, dan Verifikasi Bayar
   refreshSidebarBadges(profile, activeMenuId);
 
   window.addEventListener("kas:badges-updated", () => {
     refreshSidebarBadges(profile, activeMenuId);
   });
 
-  // Realtime listener saat ada pengumuman atau notifikasi baru masuk
+  // Jika Bendahara mengklik Setujui / Tolak di halaman Verifikasi Bayar, perbarui angka otomatis
+  if (role === "bendahara" && activeMenuId === "verification") {
+    document.addEventListener("click", (e) => {
+      if (e.target.closest("button")) {
+        setTimeout(() => refreshSidebarBadges(profile, activeMenuId), 700);
+        setTimeout(() => refreshSidebarBadges(profile, activeMenuId), 1800);
+      }
+    });
+  }
+
+  // Realtime listener saat ada pengumuman, notifikasi, atau pengajuan transfer baru
   if (profile?.id && !window.__kasBadgeRealtimeBound) {
     window.__kasBadgeRealtimeBound = true;
-    supabase
+    const channel = supabase
       .channel(`sidebar-badges-${profile.id}`)
       .on("postgres_changes", { event: "*", schema: "public", table: "announcements" }, () => refreshSidebarBadges(profile, activeMenuId))
       .on(
@@ -327,8 +346,13 @@ export function mountAppShell({
           filter: `user_id=eq.${profile.id}`,
         },
         () => refreshSidebarBadges(profile, activeMenuId),
-      )
-      .subscribe();
+      );
+
+    if (role === "bendahara") {
+      channel.on("postgres_changes", { event: "*", schema: "public", table: "payments" }, () => refreshSidebarBadges(profile, activeMenuId));
+    }
+
+    channel.subscribe();
   }
 
   return document.getElementById("page-content");
