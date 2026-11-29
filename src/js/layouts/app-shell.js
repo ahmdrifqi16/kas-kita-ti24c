@@ -194,3 +194,22 @@ export function mountAppShell({
 
   return document.getElementById("page-content");
 }
+
+// Registrasi PWA Manifest & Service Worker untuk instalasi aplikasi
+if (!document.querySelector('link[rel="manifest"]')) {
+  const manifestLink = document.createElement("link");
+  manifestLink.rel = "manifest";
+  manifestLink.href = "/manifest.webmanifest";
+  document.head.appendChild(manifestLink);
+
+  const themeMeta = document.createElement("meta");
+  themeMeta.name = "theme-color";
+  themeMeta.content = "#303A25";
+  document.head.appendChild(themeMeta);
+}
+
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  });
+}

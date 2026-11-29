@@ -1,0 +1,19 @@
+{
+  "name": "Kas Kita — TI24C Champions",
+  "short_name": "Kas TI24C",
+  "description": "Aplikasi Manajemen Keuangan Kas Kelas TI24C Champions",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F5EAC7",
+  "theme_color": "#303A25",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
